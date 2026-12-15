@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-Hant">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
-<title>放手之旅 — 30天走出愛上癮</title>
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>Let Go Journey · 放手之旅</title>
 <link rel="stylesheet" href="style.css">
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#1a1a2e">
@@ -11,37 +11,41 @@
 </head>
 <body>
 <div id="app">
+  <p id="app-status" role="status" aria-live="polite"></p>
   <!-- Auth Screen (Login) -->
   <div id="auth" class="screen active">
     <div class="auth-container">
       <div class="auth-card" id="auth-login">
         <div class="auth-icon">🕊️</div>
-        <h1 class="auth-title">放手之旅</h1>
-        <p class="auth-subtitle">登入以繼續你的旅程</p>
-        <div class="auth-form">
-          <input type="text" id="login-username" class="auth-input" placeholder="用戶名" autocomplete="username" />
-          <input type="password" id="login-password" class="auth-input" placeholder="密碼" autocomplete="current-password" />
-          <div class="auth-error" id="login-error"></div>
-          <button id="btn-login" class="btn-primary auth-btn">登入</button>
-          <p class="auth-toggle">還沒有帳號？<a href="#" id="show-register">註冊</a></p>
-        </div>
+        <h1 class="auth-title" data-zh="放手之旅" data-en="Let Go Journey">放手之旅</h1>
+        <p class="auth-subtitle" data-zh="登入以繼續你的旅程" data-en="Sign in to continue">登入以繼續你的旅程</p>
+        <form class="auth-form" id="login-form">
+          <label for="login-username" data-zh="用戶名" data-en="Username">用戶名</label><input type="text" id="login-username" class="auth-input" autocomplete="username" required maxlength="40">
+          <label for="login-password" data-zh="密碼" data-en="Password">密碼</label><input type="password" id="login-password" class="auth-input" autocomplete="current-password" required maxlength="128">
+          <div class="auth-error" role="alert" id="login-error"></div>
+          <button type="submit" id="btn-login" class="btn-primary auth-btn" data-zh="登入" data-en="Sign in">登入</button>
+          <p class="auth-toggle"><span data-zh="還沒有帳號？" data-en="New here? ">還沒有帳號？</span><a href="#" id="show-register" data-zh="註冊" data-en="Register">註冊</a></p>
+        </form>
       </div>
 
       <div class="auth-card" id="auth-register" style="display:none">
         <div class="auth-icon">🕊️</div>
-        <h1 class="auth-title">建立帳號</h1>
-        <p class="auth-subtitle">免費註冊，立即開始</p>
-        <div class="auth-form">
-          <input type="text" id="reg-username" class="auth-input" placeholder="用戶名（至少3字）" autocomplete="username" />
-          <input type="password" id="reg-password" class="auth-input" placeholder="密碼（至少4字）" autocomplete="new-password" />
-          <input type="password" id="reg-confirm" class="auth-input" placeholder="確認密碼" autocomplete="new-password" />
-          <div class="auth-error" id="reg-error"></div>
-          <button id="btn-register" class="btn-primary auth-btn">註冊</button>
-          <p class="auth-toggle">已有帳號？<a href="#" id="show-login">登入</a></p>
-        </div>
+        <h1 class="auth-title" data-zh="建立帳號" data-en="Create account">建立帳號</h1>
+        <p class="auth-subtitle" data-zh="免費註冊，立即開始" data-en="Register to get started">免費註冊，立即開始</p>
+        <form class="auth-form" id="reg-form">
+          <label for="reg-username" data-zh="用戶名（至少 3 字）" data-en="Username (3–40 characters)">用戶名（至少 3 字）</label><input type="text" id="reg-username" class="auth-input" autocomplete="username" required minlength="3" maxlength="40">
+          <label for="reg-password" data-zh="密碼（至少 12 字）" data-en="Password (12–128 characters)">密碼（至少 12 字）</label><input type="password" id="reg-password" class="auth-input" autocomplete="new-password" required minlength="12" maxlength="128">
+          <label for="reg-confirm" data-zh="確認密碼" data-en="Confirm password">確認密碼</label><input type="password" id="reg-confirm" class="auth-input" autocomplete="new-password" required maxlength="128">
+          <div class="auth-error" role="alert" id="reg-error"></div>
+          <button type="submit" id="btn-register" class="btn-primary auth-btn" data-zh="註冊" data-en="Register">註冊</button>
+          <p class="auth-toggle"><span data-zh="已有帳號？" data-en="Already registered? ">已有帳號？</span><a href="#" id="show-login" data-zh="登入" data-en="Sign in">登入</a></p>
+        </form>
       </div>
 
-      <div class="auth-footer">開放原始碼 · 基於 CBT 的 30 天互動遊戲</div>
+      <div class="auth-footer">
+        <button class="lang-btn" id="auth-lang" type="button">English</button>
+        <p data-zh="這是自我反思練習，不是診斷或治療。日記和心情為選填，會儲存在你使用的伺服器。" data-en="A self-reflection activity, not diagnosis or treatment. Optional journal entries and mood scores are saved on the server you use.">這是自我反思練習，不是診斷或治療。日記和心情為選填，會儲存在你使用的伺服器。</p>
+      </div>
     </div>
   </div>
 
@@ -49,12 +53,14 @@
   <div id="splash" class="screen">
     <div class="splash-content">
       <div class="splash-icon">🕊️</div>
-      <h1 class="splash-title">放手之旅</h1>
-      <p class="splash-subtitle">30 天走出愛上癮</p>
-      <p class="splash-desc">基於 CBT 的互動遊戲 · 每天 10 分鐘</p>
+      <h1 class="splash-title" data-zh="放手之旅" data-en="Let Go Journey">放手之旅</h1>
+      <p class="splash-subtitle" data-zh="30 天自我反思" data-en="30 days of guided reflection">30 天自我反思</p>
+      <p class="splash-desc" data-zh="基於 CBT 的互動遊戲 · 每天 10 分鐘" data-en="CBT-inspired activities · about 10 minutes per session">基於 CBT 的互動遊戲 · 每天 10 分鐘</p>
       <button id="btn-start" class="btn-primary">開始旅程</button>
       <button id="btn-continue" class="btn-secondary" style="display:none">繼續旅程</button>
-      <button id="btn-logout" class="btn-ghost-sm" style="margin-top:24px">登出</button>
+      <a class="btn-ghost-sm" href="/meditation/" data-zh="靜心練習" data-en="Quiet practice">靜心練習</a>
+      <button id="btn-delete" class="btn-ghost-sm" data-zh="刪除帳號" data-en="Delete account">刪除帳號</button>
+      <button id="btn-logout" class="btn-ghost-sm" style="margin-top:24px" data-zh="登出" data-en="Sign out">登出</button>
     </div>
   </div>
 
@@ -86,8 +92,9 @@
     <div class="phases-track" id="phases-track"></div>
     <div class="map-days" id="map-days"></div>
     <div class="map-actions">
-      <button onclick="showMoodChart()">📊 心情趨勢</button>
-      <button onclick="toggleMusicPlayer()">🎵 音樂播放器</button>
+      <button onclick="showMoodChart()" data-zh="📊 心情趨勢" data-en="📊 Mood Chart">📊 心情趨勢</button>
+      <button onclick="toggleMusicPlayer()" data-zh="🎵 音樂播放器" data-en="🎵 Music player">🎵 音樂播放器</button>
+      <button type="button" class="map-home" onclick="showScreen('splash')" data-zh="帳號選項" data-en="Account options">帳號選項</button>
     </div>
   </div>
 
@@ -95,7 +102,7 @@
   <div id="game" class="screen">
     <header class="game-header">
       <div class="header-left">
-        <button id="btn-back" class="btn-icon">←</button>
+        <button id="btn-back" class="btn-icon" aria-label="返回 / Back">←</button>
         <span id="game-day-label" class="day-label">第 1 天</span>
       </div>
       <div class="header-right">
@@ -113,46 +120,51 @@
         <div class="step-icon">📖</div>
         <h2 class="step-title" id="step-reading-title"></h2>
         <div class="reading-card" id="reading-text"></div>
+        <p id="review-note" hidden data-zh="已完成。這是回顧模式，不會改動進度。" data-en="Completed. This review won’t change your progress.">已完成。這是回顧模式，不會改動進度。</p>
         <button class="btn-next" data-to="question" id="btn-reading-done">我讀完了 →</button>
       </div>
 
       <!-- Step: Question -->
       <div class="game-step" id="step-question" style="display:none">
         <div class="step-icon">💭</div>
-        <h2 class="step-title" id="step-question-title">反思</h2>
+        <h2 class="step-title" id="step-question-title" data-zh="反思" data-en="Reflection">反思</h2>
         <p class="question-text" id="question-text"></p>
-        <textarea class="journal-input" id="journal-input" placeholder="寫下你的想法..." rows="4"></textarea>
-        <button class="btn-next" data-to="action">下一步 →</button>
+        <label for="journal-input" data-zh="日記（選填，最多 2,000 字）" data-en="Journal (optional, up to 2,000 characters)">日記（選填，最多 2,000 字）</label>
+        <textarea class="journal-input" id="journal-input" maxlength="2000" rows="4"></textarea>
+        <button class="btn-next" data-to="action" data-zh="下一步 →" data-en="Next →">下一步 →</button>
       </div>
 
       <!-- Step: Action -->
       <div class="game-step" id="step-action" style="display:none">
         <div class="step-icon">⚡</div>
-        <h2 class="step-title" id="step-action-title">今日行動</h2>
+        <h2 class="step-title" id="step-action-title" data-zh="今日行動" data-en="Today’s action">今日行動</h2>
         <p class="action-text" id="action-text"></p>
         <div class="action-checkbox">
           <input type="checkbox" id="action-done">
-          <label for="action-done" id="action-label">我完成了今天的行動</label>
+          <label for="action-done" id="action-label" data-zh="我完成了今天的行動" data-en="I completed this activity">我完成了今天的行動</label>
         </div>
-        <button class="btn-next" data-to="mood" id="btn-to-mood">下一步 →</button>
+        <button class="btn-next" data-to="mood" id="btn-to-mood" data-zh="下一步 →" data-en="Next →">下一步 →</button>
       </div>
 
       <!-- Step: Mood -->
       <div class="game-step" id="step-mood" style="display:none">
         <div class="step-icon">💖</div>
-        <h2 class="step-title" id="step-mood-title">心情紀錄</h2>
-        <p class="mood-label" id="mood-label-text">今天你的整體情緒如何？</p>
+        <h2 class="step-title" id="step-mood-title" data-zh="心情紀錄" data-en="Mood check-in">心情紀錄</h2>
+        <p class="mood-label" id="mood-label-text" data-zh="今天你的整體情緒如何？" data-en="How are you feeling today?">今天你的整體情緒如何？</p>
         <div class="mood-slider-container">
           <div class="mood-labels">
-            <span id="mood-bad">😢 很差</span>
-            <span id="mood-ok">😐 普通</span>
-            <span id="mood-good">😊 很好</span>
+            <span id="mood-bad" data-zh="😢 很差" data-en="😢 Low">😢 很差</span>
+            <span id="mood-ok" data-zh="😐 普通" data-en="😐 Neutral">😐 普通</span>
+            <span id="mood-good" data-zh="😊 很好" data-en="😊 Good">😊 很好</span>
           </div>
-          <input type="range" id="mood-slider" min="1" max="10" value="5" class="mood-slider">
+          <input type="range" id="mood-slider" min="1" max="10" value="5" aria-labelledby="mood-label-text" class="mood-slider">
           <div class="mood-value" id="mood-value">5</div>
           <div class="mood-face" id="mood-face">😐</div>
         </div>
-        <button class="btn-next" data-to="complete" id="btn-complete-day" disabled>完成今天 →</button>
+        <label class="mood-consent"><input id="save-mood" type="checkbox">
+          <span data-zh="儲存本次心情評分（選填）" data-en="Save this mood score (optional)">儲存本次心情評分（選填）</span>
+        </label>
+        <button class="btn-next" data-to="complete" id="btn-complete-day" disabled data-zh="完成今天 →" data-en="Save today →">完成今天 →</button>
       </div>
 
       <!-- Step: Complete -->
@@ -161,7 +173,7 @@
         <h2 class="step-title" id="complete-badge">覺醒者</h2>
         <div class="affirmation-card" id="affirmation-text"></div>
         <p class="complete-message" id="complete-message">今天完成了！明天繼續 💪</p>
-        <button id="btn-view-map" class="btn-primary">返回地圖</button>
+        <button id="btn-view-map" class="btn-primary" data-zh="返回地圖" data-en="Back to map">返回地圖</button>
       </div>
     </div>
   </div>
@@ -173,7 +185,7 @@
       <button class="btn-icon" onclick="toggleMusicPlayer()" style="font-size:1rem">✕</button>
     </div>
     <div class="music-controls">
-      <button onclick="music.nextTrack(); document.getElementById('track-name').textContent=music.getTrackName()">⏮</button>
+      <button aria-label="上一首 / Previous track" onclick="music.nextTrack(-1); document.getElementById('track-name').textContent=music.getTrackName()">⏮</button>
       <button class="play-btn" onclick="toggleMusic()" id="play-btn">▶</button>
       <button onclick="music.nextTrack(); document.getElementById('track-name').textContent=music.getTrackName()">⏭</button>
     </div>
@@ -186,6 +198,17 @@
   </div>
 </div>
 
+<dialog id="delete-dialog" aria-labelledby="delete-title">
+  <form id="delete-form">
+    <h2 id="delete-title" data-zh="永久刪除帳號？" data-en="Permanently delete your account?">永久刪除帳號？</h2>
+    <p data-zh="這會刪除目前伺服器內的進度、日記和心情紀錄，並登出所有裝置。" data-en="This removes progress, journals and mood scores from the active server database and signs out all devices.">這會刪除目前伺服器內的進度、日記和心情紀錄，並登出所有裝置。</p>
+    <label for="delete-password" data-zh="確認密碼" data-en="Confirm password">確認密碼</label>
+    <input class="auth-input" type="password" id="delete-password" required maxlength="128" autocomplete="current-password">
+    <p id="delete-error" role="alert"></p>
+    <button id="cancel-delete" type="button" class="btn-secondary" data-zh="取消" data-en="Cancel">取消</button>
+    <button id="confirm-delete" type="submit" class="btn-primary" data-zh="刪除帳號" data-en="Delete account">刪除帳號</button>
+  </form>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>

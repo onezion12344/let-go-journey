@@ -1,332 +1,374 @@
-#!/usr/bin/env python3
+"""Bilingual, same-origin self-reflection app. The default server is local-only."""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from functools import lru_cache
+
+from flask import Flask, abort, g, jsonify, redirect, request, send_from_directory
+from werkzeug.security import check_password_hash, generate_password_hash
+
+ROOT = Path(__file__).resolve().parents[1]
+LANGS = {"zh", "en"}
+COOKIE = "letgo_session"
+TTL = 12 * 3600
+SESSION_RE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
+USERNAME_RE = re.compile(r"[\w.-]{3,40}\Z")
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS accounts (
+    name TEXT PRIMARY KEY, password_hash TEXT NOT NULL, progress TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    digest TEXT PRIMARY KEY, name TEXT NOT NULL REFERENCES accounts(name) ON DELETE CASCADE,
+    expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_limits (
+    client TEXT PRIMARY KEY, count INTEGER NOT NULL, expires INTEGER NOT NULL
+);
 """
-Exaholic Game — Backend Server (Bilingual + Auth)
-Flask + JSON + ?lang=zh|en parameter support + user registration/login.
-"""
-import json, os, datetime, sys, uuid, secrets
-from functools import wraps
-from flask import Flask, request, jsonify, send_from_directory, session
-from flask_cors import CORS
-from werkzeug.security import generate_password_hash, check_password_hash
 
-app = Flask(__name__, static_folder="../frontend", static_url_path="")
-CORS(app, supports_credentials=True)
 
-# ── Secret Key ──
-CONFIG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config")
-os.makedirs(CONFIG_DIR, exist_ok=True)
-SECRET_FILE = os.path.join(CONFIG_DIR, "secret_key.txt")
-if os.path.exists(SECRET_FILE):
-    with open(SECRET_FILE, "r") as f:
-        app.secret_key = f.read().strip()
-else:
-    app.secret_key = secrets.token_hex(32)
-    with open(SECRET_FILE, "w") as f:
-        f.write(app.secret_key)
+def initial(lang="zh"):
+    return dict(current_day=1, completed_days=[], mood_history=[], journal_entries={},
+                start_date=str(dt.date.today()), lang=lang, started_today=False)
 
-# ── Paths ──
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(BASE_DIR, "data")
-CONTENT_DIR = os.path.join(BASE_DIR, "..", "content")
-PROGRESS_DIR = os.path.join(DATA_DIR, "users")
-USERS_FILE = os.path.join(DATA_DIR, "users.json")
-PROGRESS_FILE_BASE = PROGRESS_DIR  # per-user: users/<user_id>/progress.json
-WIDGET_FILE = os.path.join(DATA_DIR, "widget.json")
-LANG_FILE_MAP = {"zh": "content_zh.json", "en": "content_en.json"}
 
-os.makedirs(DATA_DIR, exist_ok=True)
-os.makedirs(PROGRESS_DIR, exist_ok=True)
+@lru_cache(maxsize=2)
+def read_content(lang):
+    return json.loads((ROOT / "content" / f"content_{lang}.json").read_text(encoding="utf-8"))
 
-# ── User Functions ──
 
-def load_users():
-    if os.path.exists(USERS_FILE):
-        with open(USERS_FILE, "r") as f:
-            return json.load(f)
-    return {}
+def create_app(config=None):
+    app = Flask(__name__, static_folder=str(ROOT / "frontend"), static_url_path="")
+    origin = os.environ.get("LETGO_PUBLIC_ORIGIN", "").rstrip("/")
+    if origin and not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?", origin):
+        raise ValueError("LETGO_PUBLIC_ORIGIN must be a single HTTPS origin with no path")
+    data_dir = Path(os.environ.get("LETGO_DATA_DIR", ROOT / "backend" / "data")).resolve()
+    if (data_dir / "users.json").is_file() and config is None:
+        raise RuntimeError("Legacy JSON accounts detected. Read docs/V1.md; do not overwrite legacy data.")
+    app.config.update(DB=data_dir / "journey.sqlite3", PUBLIC_ORIGIN=origin,
+                      MAX_CONTENT_LENGTH=16 * 1024)
+    if config:
+        app.config.update(config)
+    db_path = Path(app.config["DB"])
+    db_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    descriptor = os.open(db_path, os.O_CREAT | os.O_RDWR, 0o600)
+    os.close(descriptor)
 
-def save_users(users):
-    with open(USERS_FILE, "w") as f:
-        json.dump(users, f, indent=2, ensure_ascii=False)
+    @contextmanager
+    def db():
+        conn = sqlite3.connect(db_path, timeout=5, isolation_level=None)
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA secure_delete=ON")
+        try:
+            yield conn
+        finally:
+            conn.close()
 
-def get_user_progress_path(user_id):
-    return os.path.join(PROGRESS_DIR, f"{user_id}.json")
+    with db() as conn:
+        conn.executescript(SCHEMA)
+    dummy_hash = generate_password_hash(secrets.token_hex(24))
 
-def load_progress(user_id=None):
-    path = get_user_progress_path(user_id) if user_id else PROGRESS_FILE_BASE + "/default.json"
-    if user_id and os.path.exists(get_user_progress_path(user_id)):
-        with open(get_user_progress_path(user_id), "r") as f:
-            return json.load(f)
-    return {
-        "current_day": 1, "completed_days": [], "mood_history": [],
-        "journal_entries": {}, "start_date": str(datetime.date.today()), "lang": "zh",
-        "started_today": False
-    }
+    def result(code, status=400):
+        return jsonify(error=code), status
 
-def save_progress(data, user_id=None):
-    path = get_user_progress_path(user_id) if user_id else PROGRESS_FILE_BASE + "/default.json"
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
+    @app.before_request
+    def protect():
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            seen = request.headers.get("Origin")
+            allowed = app.config["PUBLIC_ORIGIN"] or request.host_url.rstrip("/")
+            if request.headers.get("Sec-Fetch-Site") == "cross-site" or (seen is not None and seen != allowed):
+                return result("origin_rejected", 403)
+            if not request.is_json:
+                return result("json_required", 415)
+        g.name = g.digest = None
+        if request.path.startswith("/api/"):
+            token = request.cookies.get(COOKIE, "")
+            if SESSION_RE.fullmatch(token):
+                with db() as conn:
+                    digest = hashlib.sha256(token.encode()).hexdigest()
+                    row = conn.execute(
+                        "SELECT name FROM sessions WHERE digest=? AND expires>?", (digest, int(time.time()))
+                    ).fetchone()
+                if row:
+                    g.name, g.digest = row[0], digest
 
-# ── Auth Decorator ──
+    @app.after_request
+    def headers(resp):
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["X-Frame-Options"] = "DENY"
+        if request.path.startswith("/api/") or request.path == "/widget":
+            resp.headers["Cache-Control"] = "no-store"
+        return resp
 
-def login_required(f):
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if "user_id" not in session:
-            return jsonify({"error": "Not logged in"}), 401
-        return f(*args, **kwargs)
-    return decorated
+    @app.errorhandler(400)
+    @app.errorhandler(413)
+    @app.errorhandler(415)
+    def invalid(error):
+        return result({400: "invalid_request", 413: "too_large", 415: "json_required"}[error.code], error.code)
 
-# ── Content ──
+    def payload():
+        data = request.get_json()
+        if not isinstance(data, dict):
+            abort(400)
+        return data
 
-def load_content(lang="zh"):
-    fname = LANG_FILE_MAP.get(lang, "content_zh.json")
-    path = os.path.join(CONTENT_DIR, fname)
-    if not os.path.exists(path):
-        path = os.path.join(CONTENT_DIR, "content_zh.json")
-    with open(path, "r") as f:
-        return json.load(f)
+    def read_progress(conn):
+        if not g.name:
+            return None
+        row = conn.execute("SELECT progress FROM accounts WHERE name=?", (g.name,)).fetchone()
+        return json.loads(row[0]) if row else None
 
-# ══════════════════════════════
-#  AUTH ENDPOINTS
-# ══════════════════════════════
+    def credentials(data):
+        name, pw = data.get("username"), data.get("password")
+        if not isinstance(name, str) or not USERNAME_RE.fullmatch(name.strip()):
+            return None, None
+        if not isinstance(pw, str) or not 1 <= len(pw) <= 128:
+            return None, None
+        try:
+            pw.encode("utf-8")
+        except UnicodeError:
+            return None, None
+        return name.strip().casefold(), pw
 
-@app.route("/api/auth/register", methods=["POST"])
-def register():
-    data = request.json
-    username = data.get("username", "").strip()
-    password = data.get("password", "").strip()
+    def limited():
+        now = int(time.time())
+        key = request.remote_addr or "unknown"
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM auth_limits WHERE expires<=?", (now,))
+            row = conn.execute("SELECT count FROM auth_limits WHERE client=?", (key,)).fetchone()
+            if row and row[0] >= 20:
+                return True
+            conn.execute("""INSERT INTO auth_limits VALUES (?,1,?)
+                            ON CONFLICT(client) DO UPDATE SET count=count+1""", (key, now + 300))
+            conn.commit()
+        return False
 
-    if not username or not password:
-        return jsonify({"error": "Username and password required"}), 400
-    if len(username) < 3:
-        return jsonify({"error": "Username must be at least 3 characters"}), 400
-    if len(password) < 4:
-        return jsonify({"error": "Password must be at least 4 characters"}), 400
+    def sign_in(name):
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM sessions WHERE expires<=? OR digest=?", (now, g.digest))
+            conn.execute("INSERT INTO sessions VALUES (?, ?, ?)", (digest, name, now + TTL))
+            conn.commit()
+        response = jsonify(ok=True, user={"username": name})
+        response.set_cookie(COOKIE, token, max_age=TTL, httponly=True, samesite="Lax",
+                            secure=bool(app.config["PUBLIC_ORIGIN"]))
+        return response
 
-    users = load_users()
-    if username in users:
-        return jsonify({"error": "Username already exists"}), 409
+    def clear_cookie(response):
+        response.delete_cookie(COOKIE, httponly=True, samesite="Lax",
+                               secure=bool(app.config["PUBLIC_ORIGIN"]))
+        return response
 
-    user_id = str(uuid.uuid4())[:8]
-    users[username] = {
-        "id": user_id,
-        "password_hash": generate_password_hash(password),
-        "created_at": str(datetime.datetime.now())
-    }
-    save_users(users)
+    @app.post("/api/auth/register")
+    def register():
+        if limited():
+            return result("try_later", 429)
+        name, pw = credentials(payload())
+        if name is None or len(pw) < 12:
+            return result("invalid_registration")
+        password_hash = generate_password_hash(pw)
+        try:
+            with db() as conn:
+                conn.execute("INSERT INTO accounts VALUES (?, ?, ?)",
+                             (name, password_hash, json.dumps(initial())))
+        except sqlite3.IntegrityError:
+            return result("username_unavailable", 409)
+        return sign_in(name)
 
-    # Initialize progress for new user
-    save_progress(load_progress(), user_id)
+    @app.post("/api/auth/login")
+    def login():
+        if limited():
+            return result("try_later", 429)
+        name, pw = credentials(payload())
+        if name is None:
+            return result("invalid_login", 401)
+        with db() as conn:
+            row = conn.execute("SELECT password_hash FROM accounts WHERE name=?", (name,)).fetchone()
+        matches = check_password_hash(row[0] if row else dummy_hash, pw)
+        if not row or not matches:
+            return result("invalid_login", 401)
+        return sign_in(name)
 
-    session["user_id"] = user_id
-    session["username"] = username
+    @app.post("/api/auth/logout")
+    def logout():
+        if g.digest:
+            with db() as conn:
+                conn.execute("DELETE FROM sessions WHERE digest=?", (g.digest,))
+        return clear_cookie(jsonify(ok=True))
 
-    return jsonify({"ok": True, "user": {"id": user_id, "username": username}})
+    @app.post("/api/auth/delete")
+    def delete_account():
+        if not g.name:
+            return result("not_logged_in", 401)
+        if limited():
+            return result("try_later", 429)
+        pw = payload().get("password")
+        if credentials({"username": g.name, "password": pw})[0] is None:
+            return result("invalid_login", 401)
+        with db() as conn:
+            row = conn.execute("SELECT password_hash FROM accounts WHERE name=?", (g.name,)).fetchone()
+            if not row or not check_password_hash(row[0], pw):
+                return result("invalid_login", 401)
+            conn.execute("DELETE FROM accounts WHERE name=?", (g.name,))
+        return clear_cookie(jsonify(ok=True))
 
-@app.route("/api/auth/login", methods=["POST"])
-def login():
-    data = request.json
-    username = data.get("username", "").strip()
-    password = data.get("password", "").strip()
+    @app.get("/api/auth/me")
+    def auth_me():
+        return jsonify(logged_in=bool(g.name), user={"username": g.name} if g.name else None)
 
-    users = load_users()
-    if username not in users:
-        return jsonify({"error": "Invalid username or password"}), 401
+    def get_state():
+        with db() as conn:
+            return read_progress(conn)
 
-    if not check_password_hash(users[username]["password_hash"], password):
-        return jsonify({"error": "Invalid username or password"}), 401
-
-    session["user_id"] = users[username]["id"]
-    session["username"] = username
-
-    return jsonify({"ok": True, "user": {"id": users[username]["id"], "username": username}})
-
-@app.route("/api/auth/logout", methods=["POST"])
-def logout():
-    session.clear()
-    return jsonify({"ok": True})
-
-@app.route("/api/auth/me")
-def auth_me():
-    if "user_id" in session:
-        return jsonify({"logged_in": True, "user": {"id": session["user_id"], "username": session.get("username", "")}})
-    return jsonify({"logged_in": False})
-
-# ══════════════════════════════
-#  GAME API (protected)
-# ══════════════════════════════
-
-@app.route("/api/content")
-@login_required
-def get_content():
-    lang = request.args.get("lang", "zh")
-    return jsonify(load_content(lang))
-
-@app.route("/api/content/day/<int:day>")
-@login_required
-def get_day(day):
-    lang = request.args.get("lang", "zh")
-    content = load_content(lang)
-    for d in content["days"]:
-        if d["day"] == day:
-            return jsonify(d)
-    return jsonify({"error": "Day not found"}), 404
-
-@app.route("/api/progress")
-@login_required
-def get_progress():
-    uid = session["user_id"]
-    return jsonify(load_progress(uid))
-
-@app.route("/api/progress/lang", methods=["POST"])
-@login_required
-def set_lang():
-    data = request.json
-    uid = session["user_id"]
-    prog = load_progress(uid)
-    prog["lang"] = data.get("lang", "zh")
-    save_progress(prog, uid)
-    return jsonify(prog)
-
-@app.route("/api/progress/start", methods=["POST"])
-@login_required
-def start_game():
-    uid = session["user_id"]
-    prog = load_progress(uid)
-    if not prog.get("started_today"):
-        prog["start_date"] = str(datetime.date.today())
-        prog["started_today"] = True
-        save_progress(prog, uid)
-    return jsonify(prog)
-
-@app.route("/api/progress/complete-day", methods=["POST"])
-@login_required
-def complete_day():
-    data = request.json
-    uid = session["user_id"]
-    prog = load_progress(uid)
-    day = data.get("day", prog["current_day"])
-
-    if day not in prog["completed_days"]:
-        prog["completed_days"].append(day)
-
-    if "journal" in data:
-        prog["journal_entries"][str(day)] = data["journal"]
-
-    if "mood" in data:
-        prog["mood_history"].append({
-            "day": day, "score": data["mood"],
-            "timestamp": str(datetime.datetime.now())
-        })
-
-    next_day = max(prog["completed_days"]) + 1
-    prog["current_day"] = min(next_day, 30)
-
-    save_progress(prog, uid)
-    return jsonify(prog)
-
-@app.route("/api/progress/reset", methods=["POST"])
-@login_required
-def reset_progress():
-    uid = session["user_id"]
-    default = {
-        "current_day": 1, "completed_days": [], "mood_history": [],
-        "journal_entries": {}, "start_date": str(datetime.date.today()), "lang": "zh", "started_today": False
-    }
-    save_progress(default, uid)
-    return jsonify(default)
-
-@app.route("/api/widget")
-@login_required
-def get_widget():
-    uid = session["user_id"]
-    prog = load_progress(uid)
-    lang = request.args.get("lang", prog.get("lang", "zh"))
-    content = load_content(lang)
-    day_num = prog["current_day"]
-
-    day_data = None
-    for d in content["days"]:
-        if d["day"] == day_num:
-            day_data = d
-            break
-
-    phase_name, phase_icon = "", ""
-    for p in content["phases"]:
-        if day_num in p["days"]:
-            phase_name = p["name"]
-            phase_icon = p["icon"]
-            break
-
-    total = len(prog["completed_days"])
-    widget = {
-        "day": day_num, "phase_name": phase_name, "phase_icon": phase_icon,
-        "progress": f"{total}/30", "progress_pct": round(total / 30 * 100),
-        "title": day_data["title"] if day_data else "",
-        "affirmation": day_data["affirmation"] if day_data else "",
-        "badge": day_data["badge"] if day_data else "",
-        "error": None
-    }
-    # Cache per-user for widget public endpoint
-    user_widget_file = os.path.join(DATA_DIR, f"widget_{uid}.json")
-    with open(user_widget_file, "w") as f:
-        json.dump(widget, f, ensure_ascii=False)
-    return jsonify(widget)
-
-@app.route("/api/widget/public")
-def get_widget_public():
-    """Public widget endpoint — returns per-user cached data or empty state.
-    Accepts ?user=<user_id> to load a specific user's cached widget data.
-    """
-    user_id = request.args.get("user", "")
-    if user_id:
-        user_widget_file = os.path.join(DATA_DIR, f"widget_{user_id}.json")
-        if os.path.exists(user_widget_file):
-            with open(user_widget_file, "r") as f:
-                data = json.load(f)
+    @app.get("/api/content")
+    @app.get("/api/content/day/<int:day>")
+    def content(day=None):
+        if not g.name:
+            return result("not_logged_in", 401)
+        lang = request.args.get("lang", "zh")
+        if lang not in LANGS:
+            return result("invalid_language")
+        data = read_content(lang)
+        if day is None:
             return jsonify(data)
-    return jsonify({
-        "day": 1, "phase_name": "", "phase_icon": "",
-        "progress": "0/30", "progress_pct": 0,
-        "title": "Log in to start your journey",
-        "affirmation": "Start your 30-day healing journey today",
-        "badge": "", "error": None
-    })
+        if not 1 <= day <= 30:
+            return result("unknown_day", 404)
+        return jsonify(data["days"][day - 1])
 
-@app.route("/api/mood-chart")
-@login_required
-def get_mood_chart():
-    uid = session["user_id"]
-    prog = load_progress(uid)
-    return jsonify(prog["mood_history"])
+    @app.get("/api/progress")
+    def progress():
+        p = get_state()
+        return jsonify(p) if p else result("not_logged_in", 401)
 
-# ── Serve Frontend (no auth — landing/login pages are public) ──
+    def change_progress(change):
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            p = read_progress(conn)
+            if p is None:
+                return result("not_logged_in", 401)
+            error = change(p)
+            if error:
+                return result(*error)
+            conn.execute("UPDATE accounts SET progress=? WHERE name=?", (json.dumps(p), g.name))
+            conn.commit()
+        return jsonify(p)
 
-@app.route("/")
-def index():
-    return send_from_directory(app.static_folder, "index.html")
+    @app.post("/api/progress/lang")
+    def set_language():
+        lang = payload().get("lang")
+        if not isinstance(lang, str) or lang not in LANGS:
+            return result("invalid_language")
+        return change_progress(lambda p: p.update(lang=lang))
 
-@app.route("/widget")
-def serve_widget():
-    return send_from_directory("../widget", "widget.html")
+    @app.post("/api/progress/start")
+    def start():
+        def apply(p):
+            if not p["started_today"]:
+                p.update(started_today=True, start_date=str(dt.date.today()))
+        return change_progress(apply)
 
-@app.route("/meditation")
-@app.route("/meditation/<path:filename>")
-def serve_meditation(filename=None):
-    if filename:
-        return send_from_directory("../meditation", filename)
-    return send_from_directory("../meditation", "index.html")
+    @app.post("/api/progress/reset")
+    def reset():
+        if payload().get("confirm") is not True:
+            return result("confirmation_required")
+        def apply(p):
+            lang = p["lang"]
+            p.clear()
+            p.update(initial(lang))
+        return change_progress(apply)
 
-# ── Favicon ──
+    @app.post("/api/progress/complete-day")
+    def complete():
+        data = payload()
+        day, mood, journal = data.get("day"), data.get("mood"), data.get("journal", "")
+        if type(day) is not int or not 1 <= day <= 30:
+            return result("invalid_day")
+        if mood is not None and (type(mood) is not int or not 1 <= mood <= 10):
+            return result("invalid_mood")
+        if not isinstance(journal, str) or len(journal) > 2000:
+            return result("invalid_journal")
 
-@app.route("/favicon.ico")
-def favicon():
-    return "", 204
+        def apply(p):
+            if day in p["completed_days"]:
+                return  # safe retry after a lost success response: never overwrite
+            if day != p["current_day"]:
+                return "locked_day", 409
+            p["completed_days"].append(day)
+            p["current_day"] = min(day + 1, 30)
+            if journal.strip():
+                p["journal_entries"][str(day)] = journal
+            if mood is not None:
+                p["mood_history"].append({"day": day, "score": mood,
+                    "timestamp": dt.datetime.now(dt.timezone.utc).isoformat()})
+        return change_progress(apply)
+
+    @app.get("/api/widget")
+    def get_widget():
+        p = get_state()
+        if not p:
+            return result("not_logged_in", 401)
+        day, done = p["current_day"], len(p["completed_days"])
+        doc = read_content(p["lang"])
+        item = doc["days"][day - 1]
+        phase = next(x for x in doc["phases"] if day in x["days"])
+        return jsonify(day=day, phase_name=phase["name"], phase_icon=phase["icon"],
+                       progress=f"{done}/30", progress_pct=round(done * 100 / 30),
+                       title=item["title"], affirmation=item["affirmation"], badge=item["badge"])
+
+    @app.get("/api/widget/public")
+    def retired_widget():
+        return result("widget_endpoint_retired", 410)
+
+    @app.get("/api/mood-chart")
+    def mood_chart():
+        p = get_state()
+        return jsonify(p["mood_history"]) if p else result("not_logged_in", 401)
+
+    @app.get("/")
+    def index():
+        return send_from_directory(app.static_folder, "index.html")
+
+    @app.get("/widget")
+    def widget():
+        return send_from_directory(ROOT / "widget", "widget.html")
+
+    @app.get("/meditation")
+    def meditation():
+        return redirect("/meditation/")
+
+    @app.get("/meditation/")
+    def meditation_index():
+        return send_from_directory(ROOT / "meditation", "index.html")
+
+    @app.get("/meditation/<filename>")
+    def meditation_asset(filename):
+        if filename not in {"guide.ogg", "ambient_10min.ogg", "meditation_10min.ogg",
+                            "meditation_10min_liran.ogg"}:
+            abort(404)
+        return send_from_directory(ROOT / "meditation", filename)
+
+    @app.get("/favicon.ico")
+    def favicon():
+        return "", 204
+
+    return app
+
 
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 5099
-    print(f"🚀 Exaholic Game Server (bilingual + auth) — http://0.0.0.0:{port}")
-    app.run(host="0.0.0.0", port=port, debug=True)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("port", nargs="?", type=int, default=5099)
+    args = parser.parse_args()
+    create_app().run(host="127.0.0.1", port=args.port, debug=False)

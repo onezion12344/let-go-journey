@@ -314,3 +314,19 @@ body::before {
 .auth-toggle a { color: #7c5cfc; text-decoration: none; font-weight: 500; }
 .auth-toggle a:hover { text-decoration: underline; }
 .auth-footer { font-size: .75rem; color: #444; margin-top: 20px; }
+
+/* v1 focus, status, form labels and reduced motion */
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid #e3d5ff; outline-offset: 3px; }
+#app-status:empty { display: none; }
+#app-status { max-width: 44rem; margin: .75rem auto; padding: .7rem 1rem; color: #fff; background: #3b294f; border-radius: .5rem; }
+.auth-form label, #delete-form label { display: block; text-align: left; color: #e0d9eb; font-size: .9rem; }
+.day-cell { font: inherit; color: inherit; }
+.mood-consent { display: flex; gap: .5rem; justify-content: center; align-items: center; margin: 1rem 0; }
+#review-note { margin-top: 1rem; }
+#delete-dialog { width: min(92vw, 470px); padding: 1.5rem; color: #fff; background: #25203b; border: 1px solid #a087d3; border-radius: 1rem; }
+#delete-dialog::backdrop { background: rgba(8, 5, 12, .78); }
+#delete-dialog p { margin: .8rem 0; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
+}

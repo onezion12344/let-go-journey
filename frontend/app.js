@@ -1,12 +1,67 @@
 /* ── Exaholic Game — Main App v2 (Bilingual + Music + Immersive) ── */
 
-const API = window.location.origin;
 let content = null, progress = null;
 let currentStep = 'reading';
 let timerInterval = null;
 let secondsRemaining = 600;
 let currentLang = 'zh';
-let typewriterTimer = null;
+let activeDay = null;
+let switching = false;
+let saving = false;
+
+async function api(path, data) {
+  const options = data === undefined ? {} : {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
+  };
+  const response = await fetch(path, {...options, cache: 'no-store'});
+  const body = await response.json();
+  if (!response.ok) {
+    const error = new Error(body.error || 'request_failed');
+    error.status = response.status;
+    throw error;
+  }
+  return body;
+}
+
+function text(zh, en) { return currentLang === 'en' ? en : zh; }
+function status(message) { document.getElementById('app-status').textContent = message; }
+
+function clearSession() {
+  stopTimer();
+  music.pause();
+  document.querySelector('.music-player').classList.remove('open');
+  document.getElementById('play-btn').textContent = '▶';
+  progress = content = activeDay = null;
+  document.querySelectorAll('input[type=password], textarea').forEach(el => el.value = '');
+  document.getElementById('auth-login').style.display = 'block';
+  document.getElementById('auth-register').style.display = 'none';
+  document.getElementById('mood-chart')?.remove();
+  showScreen('auth');
+}
+
+function requestError(error) {
+  if (error.status === 401) {
+    document.getElementById('delete-dialog').close();
+    clearSession();
+    return text('登入已過期，請重新登入。', 'Your session ended. Please sign in again.');
+  }
+  if (error.status === 429) return text('請稍後再試。', 'Too many attempts. Please try again later.');
+  if (error.status === 409) return text('進度已更改；請重新整理。', 'Progress changed. Reload to continue.');
+  return text('未能儲存或載入，請重試。', 'Could not save or load. Please try again.');
+}
+
+function applyLanguage() {
+  document.documentElement.lang = currentLang === 'en' ? 'en' : 'zh-Hant';
+  document.querySelectorAll('[data-en]').forEach(el => el.textContent = currentLang === 'en' ? el.dataset.en : el.dataset.zh);
+  document.querySelectorAll('[data-en-placeholder]').forEach(el => el.placeholder = currentLang === 'en' ? el.dataset.enPlaceholder : el.dataset.zhPlaceholder);
+  document.querySelectorAll('.lang-btn').forEach(el => el.textContent = text('English', '中文'));
+  document.getElementById('btn-start').textContent = t('start');
+  const more = document.getElementById('btn-continue');
+  more.style.display = progress?.completed_days.length ? 'block' : 'none';
+  if (progress) more.textContent = progress.completed_days.length === 30
+    ? text('重溫旅程', 'Review Journey') : `${t('cont')} · ${t('day')} ${progress.current_day} ${t('days')}`;
+}
+
 
 // ── UI Strings (i18n) ──
 const UI = {
@@ -96,8 +151,8 @@ class MusicEngine {
     this.nodes = [];
   }
 
-  nextTrack() {
-    this.currentTrack = (this.currentTrack + 1) % 3;
+  nextTrack(direction = 1) {
+    this.currentTrack = (this.currentTrack + direction + 3) % 3;
     this.stopTrack();
     if (this.playing) this.startTrack();
     this.saveState();
@@ -233,141 +288,98 @@ function spawnParticles() {
 document.addEventListener('DOMContentLoaded', init);
 
 async function init() {
-  spawnParticles();
-
-  // ── Auth Event Handlers (registered BEFORE auth check) ──
-  registerAuthListeners();
-
-  // ── Check Auth ──
-  try {
-    const authRes = await fetch('/api/auth/me', { credentials: 'same-origin' });
-    const authData = await authRes.json();
-    if (!authData.logged_in) {
-      showAuthScreen();
-      return;
-    }
-  } catch (e) {
-    showAuthScreen();
-    return;
-  }
-
-  // ── Load Game Data ──
-  try {
-    const [contentRes, progressRes] = await Promise.all([
-      fetch(`${API}/api/content`).then(r => r.json()),
-      fetch(`${API}/api/progress`).then(r => r.json())
-    ]);
-    content = contentRes;
-    progress = progressRes;
-  } catch (e) {
-    // Fallback
-    try {
-      const resp = await fetch('/api/content');
-      content = await resp.json();
-      const progResp = await fetch('/api/progress');
-      progress = await progResp.json();
-    } catch (e2) {
-      showAuthScreen();
-      return;
-    }
-  }
-
-  currentLang = progress.lang || 'zh';
-
-  if (progress.completed_days && progress.completed_days.length > 0) {
-    document.getElementById('btn-continue').style.display = 'block';
-    document.getElementById('btn-continue').textContent = `${t('cont')}（${t('day')} ${progress.current_day}）`;
-  }
-  document.getElementById('btn-start').textContent = t('start');
-
-  // ── Game Listeners ──
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) spawnParticles();
+  currentLang = navigator.language.startsWith('zh') ? 'zh' : 'en';
+  applyLanguage();
+  document.getElementById('auth-lang').onclick = () => {
+    currentLang = currentLang === 'zh' ? 'en' : 'zh';
+    applyLanguage();
+  };
   setupGameListeners();
-
+  const accounts = [['login', 'login'], ['reg', 'register']];
+  for (const [prefix, route] of accounts) {
+    const form = document.getElementById(prefix + '-form');
+    const button = form.querySelector('button[type=submit]');
+    const error = document.getElementById(prefix + '-error');
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const username = document.getElementById(prefix + '-username').value.trim();
+      const password = document.getElementById(prefix + '-password').value;
+      error.textContent = '';
+      if (route === 'register' && password !== document.getElementById('reg-confirm').value) {
+        error.textContent = text('兩次密碼不一致。', 'Passwords do not match.');
+        return;
+      }
+      button.disabled = true;
+      try {
+        await api('/api/auth/' + route, {username, password});
+        form.reset();
+        await loadGame(route === 'register' ? currentLang : null);
+      } catch (e) {
+        error.textContent = ({
+          invalid_login: text('用戶名或密碼不正確。', 'Incorrect username or password.'),
+          invalid_registration: text('用戶名需 3–40 字；密碼至少 12 字。', 'Use a 3–40 character username and a password of at least 12 characters.'),
+          username_unavailable: text('用戶名不可用。', 'That username is unavailable.')
+        })[e.message] || requestError(e);
+      } finally { button.disabled = false; }
+    };
+  }
+  for (const [show, hide] of [['register', 'login'], ['login', 'register']]) {
+    document.getElementById('show-' + show).onclick = event => {
+      event.preventDefault();
+      document.getElementById('auth-' + hide).style.display = 'none';
+      document.getElementById('auth-' + show).style.display = 'block';
+      document.getElementById('auth-' + show).querySelector('input').focus();
+    };
+  }
+  document.getElementById('btn-logout').onclick = async () => {
+    try { await api('/api/auth/logout', {}); clearSession(); status(''); }
+    catch (e) { status(requestError(e)); }
+  };
+  const dialog = document.getElementById('delete-dialog');
+  document.getElementById('btn-delete').onclick = () => dialog.showModal();
+  document.getElementById('cancel-delete').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => {
+    document.getElementById('delete-form').reset();
+    document.getElementById('delete-error').textContent = '';
+  });
+  document.getElementById('delete-form').onsubmit = async event => {
+    event.preventDefault();
+    const button = document.getElementById('confirm-delete');
+    button.disabled = true;
+    try {
+      await api('/api/auth/delete', {password: document.getElementById('delete-password').value});
+      dialog.close(); clearSession();
+      status(text('帳號與進度已刪除。', 'Account and progress deleted.'));
+    } catch (e) {
+      document.getElementById('delete-error').textContent = e.message === 'invalid_login'
+        ? text('密碼不正確。', 'Incorrect password.') : requestError(e);
+    } finally { button.disabled = false; }
+  };
+  try {
+    if ((await api('/api/auth/me')).logged_in) await loadGame();
+  } catch (e) { status(requestError(e)); }
 }
 
-function registerAuthListeners() {
-  document.getElementById('show-register').addEventListener('click', (e) => {
-    e.preventDefault();
-    document.getElementById('auth-login').style.display = 'none';
-    document.getElementById('auth-register').style.display = 'block';
-    document.getElementById('login-error').textContent = '';
-    document.getElementById('reg-error').textContent = '';
-  });
-  document.getElementById('show-login').addEventListener('click', (e) => {
-    e.preventDefault();
-    document.getElementById('auth-login').style.display = 'block';
-    document.getElementById('auth-register').style.display = 'none';
-    document.getElementById('login-error').textContent = '';
-    document.getElementById('reg-error').textContent = '';
-  });
-
-  document.getElementById('btn-login').addEventListener('click', async () => {
-    const username = document.getElementById('login-username').value.trim();
-    const password = document.getElementById('login-password').value;
-    const errEl = document.getElementById('login-error');
-    errEl.textContent = '';
-    if (!username || !password) { errEl.textContent = '請填寫用戶名和密碼'; return; }
-    try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({username, password})
-      });
-      const data = await res.json();
-      if (!res.ok) { errEl.textContent = data.error || '登入失敗'; return; }
-      afterLogin();
-    } catch(e) { errEl.textContent = '網絡錯誤，請重試'; }
-  });
-
-  document.getElementById('btn-register').addEventListener('click', async () => {
-    const username = document.getElementById('reg-username').value.trim();
-    const password = document.getElementById('reg-password').value;
-    const confirm = document.getElementById('reg-confirm').value;
-    const errEl = document.getElementById('reg-error');
-    errEl.textContent = '';
-    if (!username || !password || !confirm) { errEl.textContent = '請填寫所有欄位'; return; }
-    if (password !== confirm) { errEl.textContent = '兩次密碼不一致'; return; }
-    try {
-      const res = await fetch('/api/auth/register', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({username, password})
-      });
-      const data = await res.json();
-      if (!res.ok) { errEl.textContent = data.error || '註冊失敗'; return; }
-      afterLogin();
-    } catch(e) { errEl.textContent = '網絡錯誤，請重試'; }
-  });
-
-  // ── Logout ──
-  document.getElementById('btn-logout').addEventListener('click', async () => {
-    await fetch('/api/auth/logout', { method: 'POST' });
-    sessionStorage.clear();
-    localStorage.removeItem('music_state');
-    document.getElementById('auth-login').style.display = 'block';
-    document.getElementById('auth-register').style.display = 'none';
-    document.getElementById('login-username').value = '';
-    document.getElementById('login-password').value = '';
-    document.getElementById('login-error').textContent = '';
-    showAuthScreen();
-  });
-
-  // Enter key to submit
-  document.getElementById('login-password').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') document.getElementById('btn-login').click();
-  });
-  document.getElementById('reg-confirm').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') document.getElementById('btn-register').click();
-  });
+async function loadGame(preferred = null) {
+  progress = preferred ? await api('/api/progress/lang', {lang: preferred}) : await api('/api/progress');
+  content = await api('/api/content?lang=' + progress.lang);
+  currentLang = progress.lang;
+  applyLanguage();
+  status('');
+  showScreen('splash');
 }
 
 function setupGameListeners() {
-  document.getElementById('btn-start').onclick = () => {
-    fetch(`${API}/api/progress/start`, { method: 'POST' }).catch(() => {});
-    showScreen('map'); renderMap();
+  document.getElementById('btn-start').onclick = async () => {
+    try { progress = await api('/api/progress/start', {}); showScreen('map'); renderMap(); }
+    catch (e) { status(requestError(e)); }
   };
   document.getElementById('btn-continue').onclick = () => {
     showScreen('map'); renderMap();
   };
   document.getElementById('btn-back').onclick = () => {
+    if (saving || switching) return;
     stopTimer(); showScreen('map'); renderMap();
   };
   document.getElementById('btn-view-map').onclick = () => {
@@ -383,7 +395,7 @@ function setupGameListeners() {
   });
 
   document.getElementById('action-done').onchange = (e) => {
-    document.getElementById('btn-complete-day').disabled = !e.target.checked;
+    document.getElementById('btn-complete-day').disabled = saving || !e.target.checked;
   };
 
   document.getElementById('mood-slider').oninput = (e) => {
@@ -394,61 +406,44 @@ function setupGameListeners() {
   };
 }
 
-// ── Auth ──
-function showAuthScreen() {
-  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
-  document.getElementById('auth').classList.add('active');
-}
-
-async function afterLogin() {
-  try {
-    const [contentRes, progressRes] = await Promise.all([
-      fetch(`${API}/api/content`).then(r => r.json()),
-      fetch(`${API}/api/progress`).then(r => r.json())
-    ]);
-    content = contentRes;
-    progress = progressRes;
-  } catch (e) {
-    showAuthScreen();
-    return;
-  }
-  currentLang = progress.lang || 'zh';
-  document.getElementById('btn-start').textContent = t('start');
-  if (progress.completed_days && progress.completed_days.length > 0) {
-    document.getElementById('btn-continue').style.display = 'block';
-    document.getElementById('btn-continue').textContent = `${t('cont')}（${t('day')} ${progress.current_day}）`;
-  }
-  showScreen('splash');
-  setupGameListeners();
-}
-
-// ── Screen Navigation ──
 function showScreen(id) {
   document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
   document.getElementById(id).classList.add('active');
+  status('');
+  window.scrollTo(0, 0);
 }
 
-// ── Language Toggle ──
-function toggleLang() {
-  currentLang = currentLang === 'zh' ? 'en' : 'zh';
-  fetch(`${API}/api/progress/lang`, {
-    method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({lang: currentLang})
-  }).catch(() => {});
-  
-  // Reload content
-  fetch(`${API}/api/content?lang=${currentLang}`).then(r => r.json()).then(c => {
-    content = c;
-    progress.lang = currentLang;
-    // Update lang button texts
-    const langText = currentLang === 'zh' ? '🇨🇳 中文' : '🇬🇧 English';
-    document.querySelectorAll('.lang-btn').forEach(b => b.textContent = langText);
-    // Re-render current view
-    const mapActive = document.getElementById('map').classList.contains('active');
+async function toggleLang() {
+  if (switching || saving) return;
+  switching = true;
+  const next = currentLang === 'zh' ? 'en' : 'zh';
+  try {
+    const newContent = await api('/api/content?lang=' + next);
+    const newProgress = await api('/api/progress/lang', {lang: next});
     const gameActive = document.getElementById('game').classList.contains('active');
-    if (mapActive) renderMap();
-    if (gameActive) loadDay(progress.current_day);
-  });
+    const draft = document.getElementById('journal-input').value;
+    const done = document.getElementById('action-done').checked;
+    const mood = document.getElementById('mood-slider').value;
+    const allowedMood = document.getElementById('save-mood').checked;
+    const step = currentStep;
+    currentLang = next;
+    content = newContent;
+    progress = newProgress;
+    applyLanguage();
+    if (document.getElementById('map').classList.contains('active')) renderMap();
+    if (gameActive) {
+      loadDay(activeDay, false);
+      document.getElementById('journal-input').value = draft;
+      document.getElementById('action-done').checked = done;
+      document.getElementById('mood-slider').value = mood;
+      document.getElementById('mood-slider').dispatchEvent(new Event('input'));
+      document.getElementById('save-mood').checked = allowedMood;
+      document.getElementById('btn-complete-day').disabled = !done;
+      if (step === 'complete') showComplete(content.days[activeDay - 1]);
+      else showStep(step);
+    }
+  } catch (e) { status(requestError(e)); }
+  finally { switching = false; }
 }
 
 // ── Music UI ──
@@ -489,19 +484,23 @@ function renderMap() {
   grid.innerHTML = '';
 
   content.days.forEach(d => {
-    const cell = document.createElement('div');
+    const cell = document.createElement('button');
     cell.className = 'day-cell';
     const isCompleted = (progress.completed_days || []).includes(d.day);
     const isCurrent = d.day === currentDay;
-    const isLocked = d.day > currentDay + 1;
+    const isLocked = d.day > currentDay;
+    cell.type = 'button';
+    cell.disabled = isLocked;
+    cell.setAttribute('aria-label', `${t('day')} ${d.day} ${t('days')}: ${d.title}`);
+    if (isCurrent && !isCompleted) cell.setAttribute('aria-current', 'step');
     if (isCompleted) cell.classList.add('completed');
     if (isCurrent) cell.classList.add('current');
     if (isLocked) cell.classList.add('locked');
     
     const badge = d.badge || '';
-    const icon = badge.charAt(0) || '📝';
+    const icon = badge.split(' ')[0] || '📝';
     cell.innerHTML = `<div class="day-icon">${isCompleted ? '✅' : icon}</div><div class="day-num">${d.day}</div>`;
-    cell.addEventListener('click', () => { if (!isLocked) { loadDay(d.day); showScreen('game'); } });
+    cell.addEventListener('click', () => { if (!isLocked) { showScreen('game'); loadDay(d.day); } });
     grid.appendChild(cell);
   });
 
@@ -524,7 +523,7 @@ function updateHeader() {
 }
 
 // ── Game Day ──
-function loadDay(day) {
+function loadDay(day, restart = true) {
   const dayData = content.days.find(d => d.day === day);
   if (!dayData) return;
 
@@ -538,30 +537,21 @@ function loadDay(day) {
   document.getElementById('journal-input').value = progress.journal_entries?.[String(day)] || '';
 
   document.getElementById('step-reading-title').textContent = dayData.title;
-  // Typewriter effect for reading
-  const readingEl = document.getElementById('reading-text');
-  readingEl.textContent = '';
-  if (typewriterTimer) { clearInterval(typewriterTimer); typewriterTimer = null; }
-  
-  let idx = 0;
-  const text = dayData.reading;
-  // If text is short, show all at once
-  if (text.length < 100) {
-    readingEl.textContent = text;
-  } else {
-    typewriterTimer = setInterval(() => {
-      if (idx >= text.length) { clearInterval(typewriterTimer); typewriterTimer = null; return; }
-      readingEl.textContent += text[idx];
-      idx++;
-    }, 15);
-  }
-
+  activeDay = day;
+  const reviewed = progress.completed_days.includes(day);
+  document.getElementById('reading-text').textContent = dayData.reading;
   document.getElementById('question-text').textContent = dayData.question;
   document.getElementById('action-text').textContent = dayData.action;
-  document.querySelector('.btn-next[data-to="reading_done"]').textContent = t('reading_done');
-
+  document.getElementById('btn-reading-done').hidden = reviewed;
+  document.getElementById('review-note').hidden = !reviewed;
+  document.getElementById('mood-slider').value = '5';
+  document.getElementById('mood-slider').dispatchEvent(new Event('input'));
+  document.getElementById('save-mood').checked = false;
   showStep('reading');
-  startTimer();
+  if (restart) {
+    if (reviewed) { stopTimer(); document.getElementById('timer').textContent = ''; }
+    else startTimer();
+  }
 }
 
 function showStep(step) {
@@ -604,44 +594,40 @@ function updateTimerDisplay() {
 
 // ── Complete Day ──
 async function completeDay() {
-  const day = progress.current_day || 1;
-  const dayData = content.days.find(d => d.day === day);
-  const mood = parseInt(document.getElementById('mood-slider').value);
+  if (saving || switching || !document.getElementById('action-done').checked) return;
+  const day = activeDay;
+  const mood = document.getElementById('save-mood').checked
+    ? Number(document.getElementById('mood-slider').value) : null;
   const journal = document.getElementById('journal-input').value;
-
-  const payload = { day, mood };
-  if (journal.trim()) payload.journal = journal;
-
+  const button = document.getElementById('btn-complete-day');
+  saving = true;
+  button.disabled = true;
+  status('');
   try {
-    const resp = await fetch(`${API}/api/progress/complete-day?lang=${currentLang}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    progress = await resp.json();
-  } catch (e) {
-    if (!progress.completed_days) progress.completed_days = [];
-    if (!progress.completed_days.includes(day)) progress.completed_days.push(day);
-    if (!progress.mood_history) progress.mood_history = [];
-    progress.mood_history.push({ day, score: mood, timestamp: new Date().toISOString() });
-    if (!progress.journal_entries) progress.journal_entries = {};
-    if (journal.trim()) progress.journal_entries[String(day)] = journal;
-    progress.current_day = Math.min(day + 1, 30);
+    progress = await api('/api/progress/complete-day', {day, mood, journal});
+    if (!progress.completed_days.includes(day)) throw new Error('not_saved');
+    showComplete(content.days[day - 1]);
+    stopTimer();
+  } catch (e) { status(requestError(e)); }
+  finally {
+    saving = false;
+    button.disabled = !document.getElementById('action-done').checked;
   }
+}
 
-  if (dayData) {
-    document.getElementById('complete-icon').textContent = dayData.badge?.charAt(0) || '🫂';
-    document.getElementById('complete-badge').textContent = `${dayData.badge || 'Done!'}`;
-    document.getElementById('affirmation-text').textContent = `「${dayData.affirmation}」`;
-    document.getElementById('complete-message').textContent = `${t('level')} ${dayData.badge || ''} ${t('level') ? '達成' : 'achieved!'}`;
-  }
-
+function showComplete(dayData) {
+  document.getElementById('complete-icon').textContent = dayData.badge.split(' ')[0] || '🫂';
+  document.getElementById('complete-badge').textContent = dayData.badge;
+  document.getElementById('affirmation-text').textContent = dayData.affirmation;
+  document.getElementById('complete-message').textContent = dayData.day === 30
+    ? text('已完成全部 30 天。', 'You completed all 30 days.')
+    : text('今天的進度已儲存。', 'Your progress was saved.');
   showStep('complete');
-  stopTimer();
 }
 
 // ── Mood Chart ──
 function showMoodChart() {
-  // Create mood chart screen if not exists
+  document.getElementById('mood-chart')?.remove();
   let chartScreen = document.getElementById('mood-chart');
   if (!chartScreen) {
     chartScreen = document.createElement('div');
@@ -665,7 +651,7 @@ function showMoodChart() {
 
   showScreen('mood-chart');
   
-  fetch(`${API}/api/mood-chart`).then(r => r.json()).then(data => {
+  api('/api/mood-chart').then(data => {
     const emptyEl = document.getElementById('mood-empty');
     const statsEl = document.getElementById('mood-stats');
     const canvas = document.getElementById('mood-canvas');
@@ -722,7 +708,7 @@ function showMoodChart() {
 
     // Line chart
     const points = data.slice(-30);
-    const stepX = points.length > 1 ? cw / (points.length - 1) : cw;
+    const xFor = point => pad.l + (point.day - 1) * cw / 29;
 
     // Draw line
     ctx.beginPath();
@@ -730,7 +716,7 @@ function showMoodChart() {
     ctx.lineWidth = 2;
     ctx.lineJoin = 'round';
     points.forEach((p, i) => {
-      const x = pad.l + i * stepX;
+      const x = xFor(p);
       const y = pad.t + ch - (p.score / 10 * ch);
       i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
     });
@@ -738,7 +724,7 @@ function showMoodChart() {
 
     // Draw dots
     points.forEach((p, i) => {
-      const x = pad.l + i * stepX;
+      const x = xFor(p);
       const y = pad.t + ch - (p.score / 10 * ch);
       ctx.beginPath();
       ctx.arc(x, y, 4, 0, Math.PI * 2);
@@ -748,5 +734,5 @@ function showMoodChart() {
       ctx.lineWidth = 1.5;
       ctx.stroke();
     });
-  });
+  }).catch(e => status(requestError(e)));
 }

@@ -1,94 +1,26 @@
-# 🕊️ Let Go Journey — 30 Days to Overcome Love Addiction
+# Let Go Journey · 放手之旅
 
-An interactive CBT-based game that helps you heal from heartbreak in 30 days. Built on *Letting Go of Your Ex* by Cortney Soderlind Warren, PhD.
+A bilingual browser game with 30 short reflection sessions after a breakup. The original project was inspired by CBT exercises and *Letting Go of Your Ex* by Cortney Soderlind Warren. The game is not a diagnostic tool or a treatment. You can skip writing or mood tracking and work at your own pace.
 
-> **每天 10 分鐘，用科學方法走出愛上癮**
-> *10 minutes a day. Evidence-based. Private.*
+放手之旅提供 30 次中英雙語自我反思練習。日記和心情紀錄可跳過。這不是診斷或治療工具，也不承諾在 30 天內改善。
 
-## 🌐 Try It Now
+## Run locally
 
-**Hosted version:** visit **[https://exaholic.onezion.top/](https://exaholic.onezion.top/)** — register an account and start playing instantly. No setup required.
+Use Python 3.12 (tested). From this repository's release-candidate branch:
 
-## ✨ Features
-
-| | |
-|---|---|
-| 🎮 **30-day interactive game** | 10 stages × 3 days each — reading, reflection, action, mood tracking |
-| 🌐 **Bilingual** | Full Chinese + English support, switch anytime |
-| 🎵 **Ambient music** | 3 generated soundtracks (piano, pad, rain) via Web Audio API |
-| 📊 **Mood chart** | Track your emotional journey with interactive line chart |
-| 🏆 **Badge system** | 30 unique badges — one for each day completed |
-| 📱 **Android widget** | Native homescreen widget showing daily task + progress |
-| 🔒 **Private & Secure** | All progress stored per-user with password protection. Sessions expire on logout. |
-| 🆓 **Free & open source** | MIT License |
-
-## 🚀 Quick Start
-
-```bash
-# Clone
-git clone https://github.com/onezion12344/let-go-journey.git
-cd let-go-journey
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Start server
-bash start.sh
-
-# Open in browser
-open http://localhost:5099
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+./start.sh 5099
 ```
 
-### Android Widget
+Open [http://127.0.0.1:5099/](http://127.0.0.1:5099/). Create a local account with a username and a password of at least 12 characters. The game has ten stages, optional mood history, badges, three generated soundscapes, and a separate quiet exercise at `/meditation/`. The optional journal and mood records are stored in the instance's SQLite database, not browser storage. If you self-host, you control that database. The account menu can delete your account and its active records; host backups may follow a different retention policy.
 
-The widget APK is at `widget/exaholic-widget.apk`. Install it on your phone and add a 2×4 widget to your homescreen. It auto-refreshes every 30 minutes.
+`/widget` is a browser view for the signed-in user. The old public lookup and bundled Android APK are retired. The native Android v1 candidate is built separately and does not fetch personal progress.
 
-## 🎮 Game Structure
+## Verify and prepare a release
 
-```
-Tower of Awakening      (Days 1-3)  — Acknowledge the addiction
-Withdrawal Trials       (Days 4-6)  — Break the exaholic cycle
-Map Navigation          (Days 7-9)  — Identify triggers & boundaries
-Mind Maze              (Days 10-12) — Cognitive restructuring
-Mirror of Truth        (Days 13-15) — Honest self-reflection
-Forest of Origins      (Days 16-18) — Understand attachment patterns
-Spring of Forgiveness  (Days 19-21) — Let go of resentment
-Star Compass           (Days 22-24) — Rediscover your values
-Runway to Takeoff      (Days 25-27) — Build new habits
-Crystal of Legacy      (Days 28-30) — Integrate & move forward
-```
+See [docs/V1.md](docs/V1.md) for tests, migration warning, staging and release gates. The existing hosted site and the prior Git history are unchanged by this candidate branch. Do not expose `start.sh` to the internet.
 
-## 🧠 Based On
-
-This game is an interactive adaptation of **CBT principles** from clinical research:
-- **Langeslag & van Strien (2016)** — Regulating romantic love through reappraisal
-- **Tennov (1979)** — Limerence theory
-- **Skinner (1957)** — Intermittent reinforcement and addiction cycles
-- **Rusbult (1998)** — Investment model of relationships
-
-## 🏗️ Tech Stack
-
-```
-Backend:  Python + Flask
-Frontend: Vanilla JS + CSS (zero dependencies)
-Audio:    Web Audio API (generative, no files needed)
-Widget:   Native Android (Kotlin)
-Deploy:   Cloudflare Tunnel (optional for public access)
-```
-
-## 📸 Screenshots
-
-| Splash | Map | Reading | Mood Chart |
-|--------|-----|---------|------------|
-| ![splash](assets/splash.png) | ![map](assets/map.png) | ![reading](assets/reading.png) | ![mood](assets/mood.png) |
-
-## 🌐 Public Access
-
-The game can be exposed via Cloudflare Tunnel for mobile access:
-```bash
-cloudflared tunnel --url http://localhost:5099
-```
-
-## 📄 License
-
-MIT — use freely, contribute back.
+Source license: [MIT](LICENSE). Existing editorial and audio assets require provenance review before republishing.
